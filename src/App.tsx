@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import {
   ShoppingCart, Plus, Minus, X, Truck, Store, Banknote,
   Landmark, ChevronLeft, Check, MessageCircle, Sparkles, Search, Clock, MapPin, Copy,
-  Send, Loader2
+  ClipboardList, RotateCcw
 } from "lucide-react";
 
 /* ============================================================
@@ -14,10 +14,11 @@ const WHATSAPP_NUMBER = "5491154647972"; // 11 5464-7972
 const STORE_ADDRESS = "Altolaguirre 1427/29, C.A.B.A.";
 const STORE_HOURS = "Lun a vie de 16 a 20 hs · Sáb de 10 a 13:30 hs";
 const MP_ALIAS = "quimicaferro"; // alias de Mercado Pago para transferencias
-// Los pedidos llegan por mail a quimicaferroarg@gmail.com usando Web3Forms (web3forms.com).
-// WEB3FORMS_KEY es la "Access Key" que Web3Forms manda a esa casilla; es pública,
-// solo sirve para enviar mails a esa dirección.
-// Si queda vacía, el pedido se manda por WhatsApp como antes.
+// Los pedidos se confirman por WhatsApp (llegan al instante al celular del local).
+// Además, se manda una COPIA por mail a quimicaferroarg@gmail.com usando Web3Forms
+// (web3forms.com), para tener registro. WEB3FORMS_KEY es la "Access Key" que
+// Web3Forms manda a esa casilla; es pública, solo sirve para enviar mails a esa dirección.
+// Si queda vacía, no se manda la copia por mail.
 const WEB3FORMS_KEY: string = "2d134887-5d81-4809-b8a2-7c227c29b200";
 const ORDER_EMAIL_ENABLED = WEB3FORMS_KEY !== "";
 
@@ -612,6 +613,46 @@ function ProductImage({
   );
 }
 
+/* ============================================================
+   MIS PEDIDOS — se guardan en el celular del cliente (localStorage)
+   ============================================================ */
+type SavedOrder = {
+  id: string;
+  date: string; // ISO
+  items: { code: string; name: string; qty: number; price: number }[];
+  total: number;
+  delivery: string | null;
+  address: string;
+  payment: string | null;
+  nombre: string;
+  waHref: string;
+};
+const ORDERS_KEY = "ferro_mis_pedidos";
+function loadOrders(): SavedOrder[] {
+  try {
+    const raw = window.localStorage.getItem(ORDERS_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+function storeOrders(list: SavedOrder[]) {
+  try {
+    window.localStorage.setItem(ORDERS_KEY, JSON.stringify(list.slice(0, 30)));
+  } catch {
+    /* sin espacio o modo privado: no pasa nada */
+  }
+}
+function formatDate(iso: string) {
+  const d = new Date(iso);
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${dd}/${mm}/${d.getFullYear()} · ${hh}:${mi} hs`;
+}
+
 export default function LimpiezaApp() {
   const [cart, setCart] = useState<Record<number, number>>({});
   const [activeCategory, setActiveCategory] = useState("lavanderia");
@@ -627,8 +668,9 @@ export default function LimpiezaApp() {
   const [bump, setBump] = useState(false);
   const [aliasCopied, setAliasCopied] = useState(false);
   const [notes, setNotes] = useState("");
-  const [sendState, setSendState] = useState<"idle" | "sending" | "error">("idle");
-  const [sentOrder, setSentOrder] = useState<{ id: string; payment: string | null; total: number } | null>(null);
+  const [sentOrder, setSentOrder] = useState<{ id: string; payment: string | null; total: number; waHref: string } | null>(null);
+  const [myOrders, setMyOrders] = useState<SavedOrder[]>(() => loadOrders());
+  const [ordersOpen, setOrdersOpen] = useState(false);
   const firstRender = useRef(true);
 
   // Sin tildes ni mayúsculas, para que "jabon" encuentre "Jabón".
@@ -683,7 +725,6 @@ export default function LimpiezaApp() {
   function openCart() {
     setStep(0);
     setSentOrder(null);
-    setSendState("idle");
     setSheetOpen(true);
   }
   function closeSheet() {
@@ -748,22 +789,23 @@ export default function LimpiezaApp() {
     setAddress({ calle: "", altura: "", barrio: "", referencia: "" });
   }
 
-  // Envía el pedido directo al mail del local, sin pasar por WhatsApp.
-  async function sendOrder() {
-    if (sendState === "sending") return;
-    const orderId = newOrderId();
-    setSendState("sending");
+  // Abre un link de WhatsApp. Si el navegador bloquea la ventana nueva, abre en la misma.
+  function openWhatsApp(href: string) {
+    const w = window.open(href, "_blank");
+    if (!w) window.location.href = href;
+  }
+
+  // Copia del pedido por mail (en segundo plano, no frena nada).
+  function sendEmailCopy(orderId: string) {
+    if (!ORDER_EMAIL_ENABLED) return;
     try {
-      // Si el servicio no contesta en 15 segundos, se corta y se ofrece WhatsApp.
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
-      const res = await fetch("https://api.web3forms.com/submit", {
+      fetch("https://api.web3forms.com/submit", {
         method: "POST",
-        signal: controller.signal,
+        keepalive: true,
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({
           access_key: WEB3FORMS_KEY,
-          subject: `Nuevo pedido ${orderId} — ${contact.nombre} — $${money(subtotal)}`,
+          subject: `Pedido ${orderId} — ${contact.nombre} — $${money(subtotal)} (copia, confirmado por WhatsApp)`,
           from_name: `${STORE_NAME} - Pedidos web`,
           Pedido: orderId,
           Nombre: contact.nombre,
@@ -781,19 +823,53 @@ export default function LimpiezaApp() {
           Total: `$${money(subtotal)}`,
           Notas: notes.trim() || "-",
         }),
-      });
-      clearTimeout(timer);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.success !== true) throw new Error("send failed");
-      setSentOrder({ id: orderId, payment, total: subtotal });
-      setSendState("idle");
-      resetOrder();
+      }).catch(() => {});
     } catch {
-      setSendState("error");
+      /* la copia por mail es opcional */
     }
   }
 
-  const waHref = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(buildMessage())}`;
+  // Confirma el pedido: lo guarda en "Mis pedidos", manda copia por mail y abre WhatsApp.
+  function confirmOrder() {
+    const orderId = newOrderId();
+    const href = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(buildMessage(orderId))}`;
+    const saved: SavedOrder = {
+      id: orderId,
+      date: new Date().toISOString(),
+      items: cartItems.map((p) => ({ code: p.code, name: p.name, qty: p.qty, price: p.price })),
+      total: subtotal,
+      delivery,
+      address:
+        delivery === "envio"
+          ? `${address.calle} ${address.altura}${address.barrio ? ", " + address.barrio : ""}`
+          : STORE_ADDRESS,
+      payment,
+      nombre: contact.nombre,
+      waHref: href,
+    };
+    const next = [saved, ...myOrders];
+    setMyOrders(next);
+    storeOrders(next);
+    sendEmailCopy(orderId);
+    openWhatsApp(href);
+    setSentOrder({ id: orderId, payment, total: subtotal, waHref: href });
+    resetOrder();
+  }
+
+  // Vuelve a cargar en el carrito los productos de un pedido anterior (los que sigan disponibles).
+  function repeatOrder(order: SavedOrder) {
+    const next: Record<number, number> = {};
+    order.items.forEach((it) => {
+      const prod = products.find((p) => p.code === it.code);
+      if (prod && !prod.unavailable) next[prod.id] = (next[prod.id] || 0) + it.qty;
+    });
+    setCart(next);
+    setOrdersOpen(false);
+    setStep(0);
+    setSentOrder(null);
+    setSheetOpen(true);
+  }
+
 
   return (
     <div
@@ -846,7 +922,7 @@ export default function LimpiezaApp() {
             <p style={{ color: colors.mint, fontSize: 13, marginTop: 4 }}>{STORE_TAGLINE}</p>
           </div>
 
-          <div className="flex flex-col items-center gap-2 shrink-0">
+          <div className="flex flex-col items-end gap-2 shrink-0">
             <button
               onClick={openCart}
               className="relative rounded-full flex items-center justify-center"
@@ -873,16 +949,36 @@ export default function LimpiezaApp() {
               )}
             </button>
 
+            <div className="flex items-center gap-2">
+            <button
+              onClick={() => setOrdersOpen(true)}
+              className="relative rounded-full flex items-center justify-center"
+              style={{ width: 38, height: 38, background: colors.white }}
+              aria-label="Mis pedidos"
+              title="Mis pedidos"
+            >
+              <ClipboardList size={18} color={colors.primary} />
+              {myOrders.length > 0 && (
+                <span
+                  className="absolute -top-1 -right-1 rounded-full flex items-center justify-center"
+                  style={{ minWidth: 18, height: 18, padding: "0 4px", background: colors.lime, color: colors.white, fontSize: 10, fontWeight: 700, fontFamily: "'Space Mono', monospace" }}
+                >
+                  {myOrders.length}
+                </span>
+              )}
+            </button>
+
             <a
               href={`https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent("Hola! Tengo una consulta sobre un producto.")}`}
               target="_blank"
               rel="noopener noreferrer"
               className="rounded-full flex items-center justify-center"
-              style={{ width: 40, height: 40, background: "#25D366" }}
+              style={{ width: 38, height: 38, background: "#25D366" }}
               aria-label="Consultar por WhatsApp"
             >
               <MessageCircle size={18} color={colors.white} />
             </a>
+            </div>
           </div>
         </div>
       </header>
@@ -1065,6 +1161,85 @@ export default function LimpiezaApp() {
         </button>
       )}
 
+      {/* SHEET: MIS PEDIDOS */}
+      {ordersOpen && (
+        <div className="fixed inset-0 z-30 flex items-end justify-center" style={{ background: "rgba(9,47,42,0.45)" }}>
+          <div
+            className="sheet-in w-full flex flex-col"
+            style={{ maxWidth: 480, maxHeight: "88vh", background: colors.bg, borderTopLeftRadius: 28, borderTopRightRadius: 28, overflow: "hidden" }}
+          >
+            <div className="flex items-center justify-between px-5 py-4" style={{ background: colors.white, borderBottom: `1px solid ${colors.mintDark}` }}>
+              <div className="flex items-center gap-2">
+                <ClipboardList size={19} color={colors.primary} />
+                <span style={{ fontFamily: "'Baloo 2', sans-serif", fontWeight: 700, fontSize: 17 }}>Mis pedidos</span>
+              </div>
+              <button onClick={() => setOrdersOpen(false)} aria-label="Cerrar">
+                <X size={20} color={colors.gray} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto px-5 py-4">
+              {myOrders.length === 0 ? (
+                <div className="flex flex-col items-center text-center py-10">
+                  <div style={{ fontSize: 40, marginBottom: 8 }}>🧾</div>
+                  <p style={{ fontFamily: "'Baloo 2', sans-serif", fontWeight: 600, fontSize: 15 }}>Todavía no hiciste pedidos</p>
+                  <p style={{ color: colors.gray, fontSize: 13, marginTop: 4 }}>Cuando confirmes uno, lo vas a ver acá con todo el detalle.</p>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {myOrders.map((o) => (
+                    <div key={o.id + o.date} className="rounded-2xl p-4" style={{ background: colors.white, border: `1px solid ${colors.mintDark}` }}>
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div style={{ fontFamily: "'Space Mono', monospace", fontWeight: 700, fontSize: 14, color: colors.primaryDark }}>{o.id}</div>
+                          <div style={{ color: colors.gray, fontSize: 12 }}>{formatDate(o.date)}</div>
+                        </div>
+                        <PriceTag amount={o.total} small />
+                      </div>
+                      <div className="h-px my-2" style={{ background: colors.mintDark }} />
+                      {o.items.map((it) => (
+                        <div key={it.code} className="flex justify-between gap-3 text-sm py-0.5">
+                          <span>
+                            <span style={{ color: colors.gray, fontFamily: "'Space Mono', monospace", fontSize: 11.5 }}>Cód. {it.code}</span> {it.name} x{it.qty}
+                          </span>
+                          <span style={{ fontFamily: "'Space Mono', monospace", whiteSpace: "nowrap" }}>${money(it.price * it.qty)}</span>
+                        </div>
+                      ))}
+                      <div className="h-px my-2" style={{ background: colors.mintDark }} />
+                      <div style={{ fontSize: 12.5, color: colors.gray }}>
+                        {o.delivery === "envio" ? `Envío a ${o.address}` : `Retiro en el local (${o.address})`} · {o.payment === "efectivo" ? "Efectivo" : "Transferencia"}
+                      </div>
+                      <div className="flex gap-2 mt-3">
+                        <button
+                          onClick={() => repeatOrder(o)}
+                          className="flex-1 rounded-full py-2 flex items-center justify-center gap-1.5"
+                          style={{ background: colors.primary, color: colors.white, fontSize: 12.5, fontWeight: 600 }}
+                        >
+                          <RotateCcw size={14} />
+                          Repetir pedido
+                        </button>
+                        <a
+                          href={`https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(`Hola! Te consulto por mi pedido ${o.id}.`)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex-1 rounded-full py-2 flex items-center justify-center gap-1.5"
+                          style={{ background: "#25D366", color: colors.white, fontSize: 12.5, fontWeight: 600 }}
+                        >
+                          <MessageCircle size={14} />
+                          Consultar
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                  <p style={{ color: colors.gray, fontSize: 11.5, textAlign: "center", marginTop: 4 }}>
+                    Tus pedidos se guardan en este celular. Los precios de "Repetir pedido" se actualizan a los de hoy.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* SHEET: CARRITO / CHECKOUT */}
       {sheetOpen && (
         <div className="fixed inset-0 z-30 flex items-end justify-center" style={{ background: "rgba(9,47,42,0.45)" }}>
@@ -1093,7 +1268,7 @@ export default function LimpiezaApp() {
                   {step === 2 && "¿Cómo pagás?"}
                   {step === 3 && "Tus datos"}
                   {step === 4 && !sentOrder && "Confirmá tu pedido"}
-                  {sentOrder && "¡Pedido enviado!"}
+                  {sentOrder && "¡Pedido listo!"}
                 </span>
               </div>
               <button onClick={closeSheet} aria-label="Cerrar">
@@ -1359,26 +1534,9 @@ export default function LimpiezaApp() {
                   <div className="flex items-center gap-2 rounded-xl px-4 py-3" style={{ background: colors.mint }}>
                     <Check size={16} color={colors.primary} />
                     <span style={{ fontSize: 12, color: colors.primaryDark }}>
-                      {ORDER_EMAIL_ENABLED
-                        ? "Al confirmar, el pedido nos llega al instante. Te contactamos para coordinar."
-                        : "Al confirmar se abre WhatsApp con el pedido listo para enviar."}
+                      Al confirmar se abre WhatsApp con el pedido listo: solo tocá <b>Enviar</b> y nos llega al instante.
                     </span>
                   </div>
-                  {sendState === "error" && (
-                    <div className="rounded-xl px-4 py-3 fade-in" style={{ background: "#FFE9E4", color: "#8A2A14", fontSize: 12.5 }}>
-                      No pudimos enviar el pedido (¿sin conexión?). Probá de nuevo, o mandalo por WhatsApp:
-                      <a
-                        href={waHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mt-2 w-full rounded-full py-2.5 flex items-center justify-center gap-2"
-                        style={{ background: "#25D366", color: colors.white, fontWeight: 700 }}
-                      >
-                        <MessageCircle size={15} />
-                        Enviar por WhatsApp
-                      </a>
-                    </div>
-                  )}
                 </div>
               )}
 
@@ -1390,10 +1548,18 @@ export default function LimpiezaApp() {
                   </div>
                   <p style={{ fontFamily: "'Baloo 2', sans-serif", fontWeight: 700, fontSize: 20 }}>¡Gracias por tu compra!</p>
                   <p style={{ color: colors.gray, fontSize: 13, marginTop: 4 }}>
-                    Recibimos tu pedido <b style={{ color: colors.ink }}>{sentOrder.id}</b> por <b style={{ color: colors.ink }}>${money(sentOrder.total)}</b>.
+                    Tu pedido <b style={{ color: colors.ink }}>{sentOrder.id}</b> por <b style={{ color: colors.ink }}>${money(sentOrder.total)}</b> quedó listo en WhatsApp.
                     <br />
-                    Te contactamos a la brevedad para coordinar.
+                    <b style={{ color: colors.ink }}>Acordate de tocar Enviar</b> para que nos llegue. Lo vas a ver siempre en <b style={{ color: colors.ink }}>Mis pedidos</b>.
                   </p>
+                  <button
+                    onClick={() => openWhatsApp(sentOrder.waHref)}
+                    className="w-full rounded-full py-2.5 mt-4 flex items-center justify-center gap-2"
+                    style={{ background: "#25D366", color: colors.white, fontWeight: 700, fontSize: 13 }}
+                  >
+                    <MessageCircle size={15} />
+                    ¿No se abrió WhatsApp? Tocá acá
+                  </button>
                   {sentOrder.payment === "transferencia" && (
                     <div className="w-full rounded-2xl p-4 mt-4 text-left" style={{ background: colors.mint, border: `1px solid ${colors.mintDark}` }}>
                       <div style={{ fontSize: 12.5, color: colors.primaryDark, marginBottom: 8 }}>
@@ -1498,28 +1664,15 @@ export default function LimpiezaApp() {
                   Revisar pedido
                 </button>
               )}
-              {step === 4 && !sentOrder && ORDER_EMAIL_ENABLED && (
+              {step === 4 && !sentOrder && (
                 <button
-                  onClick={sendOrder}
-                  disabled={sendState === "sending"}
+                  onClick={confirmOrder}
                   className="w-full rounded-full py-3 flex items-center justify-center gap-2"
-                  style={{ background: colors.lime, color: colors.white, fontFamily: "'Baloo 2', sans-serif", fontWeight: 700, fontSize: 15, opacity: sendState === "sending" ? 0.7 : 1 }}
-                >
-                  {sendState === "sending" ? <Loader2 size={17} className="animate-spin" /> : <Send size={17} />}
-                  {sendState === "sending" ? "Enviando..." : "Confirmar pedido"}
-                </button>
-              )}
-              {step === 4 && !sentOrder && !ORDER_EMAIL_ENABLED && (
-                <a
-                  href={waHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full rounded-full py-3 flex items-center justify-center gap-2"
-                  style={{ background: "#25D366", color: colors.white, fontFamily: "'Baloo 2', sans-serif", fontWeight: 700, fontSize: 14 }}
+                  style={{ background: "#25D366", color: colors.white, fontFamily: "'Baloo 2', sans-serif", fontWeight: 700, fontSize: 15 }}
                 >
                   <MessageCircle size={17} />
                   Confirmar pedido por WhatsApp
-                </a>
+                </button>
               )}
             </div>
           </div>
