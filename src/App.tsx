@@ -132,6 +132,7 @@ const products = [
   { id: 63, code: "226", group: null, name: "Limpiador CIF Pisos Oxy-Gel 750 ML", price: 6700, category: "limpiadores", emoji: "🧽", unavailable: false },
   { id: 438, code: "468", group: null, name: "Antihongos Ayudin removedor", price: 3500, category: "limpiadores", emoji: "🧽", unavailable: false },
   { id: 439, code: "294", group: null, name: "Blem Lustra Muebles Acero Inox.", price: 5300, category: "limpiadores", emoji: "🧽", unavailable: false },
+  { id: 448, code: "459", group: null, name: "Repelente de perros y gatos", price: 9300, category: "limpiadores", emoji: "🧽", unavailable: false },
   { id: 64, code: "45", group: "45-46", name: "Desinfectante para pisos Lisoform 1 litro", price: 2000, category: "pisos", emoji: "🪣", unavailable: false },
   { id: 65, code: "46", group: "45-46", name: "Desinfectante para pisos Lisoform 5 litros", price: 4500, category: "pisos", emoji: "🪣", unavailable: false },
   { id: 66, code: "47", group: "47-48", name: "Desinfectante para pisos Citronela 1 litro", price: 2000, category: "pisos", emoji: "🪣", unavailable: false },
